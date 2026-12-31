@@ -20,13 +20,13 @@ jobs:
           rm -rf app/test
       - run: flutter pub get
         working-directory: app
-      - name: Patch Android config (compileSdk, Permissions, Export, Desugaring)
+      - name: Patch Android config (compileSdk 36, Manifest, Plugins, Desugaring)
         working-directory: app
         run: |
           python3 - <<'PY'
-          import os, re
+          import os, re, glob
 
-          # ---------- 1) رفع compileSdk إلى 36 في ملف التطبيق ----------
+          # 1) Patch app build.gradle.kts / build.gradle
           app_gradle = None
           for f in ['android/app/build.gradle.kts', 'android/app/build.gradle']:
               if os.path.exists(f):
@@ -36,114 +36,89 @@ jobs:
           if app_gradle:
               s = open(app_gradle).read()
               is_kts = app_gradle.endswith('.kts')
-
               if is_kts:
-                  s = re.sub(r'compileSdk\s*=\s*flutter\.compileSdkVersion',
-                             'compileSdk = maxOf(36, flutter.compileSdkVersion)', s)
+                  s = re.sub(r'compileSdk\s*=\s*flutter\.compileSdkVersion', 'compileSdk = 36', s)
                   s = re.sub(r'compileSdk\s*=\s*\d+', 'compileSdk = 36', s)
                   if 'compileSdk' not in s:
                       s = re.sub(r'android\s*\{', 'android {\n    compileSdk = 36', s, count=1)
-              else:
-                  s = re.sub(r'compileSdkVersion\s+flutter\.compileSdkVersion',
-                             'compileSdkVersion Math.max(36, flutter.compileSdkVersion)', s)
-                  s = re.sub(r'compileSdkVersion\s+\d+', 'compileSdkVersion 36', s)
-                  if 'compileSdkVersion' not in s:
-                      s = re.sub(r'android\s*\{', 'android {\n    compileSdkVersion 36', s, count=1)
-
-              open(app_gradle, 'w').write(s)
-              print(f'Patched compileSdk in {app_gradle}')
-
-          # ---------- 2) إعداد AndroidManifest.xml (أذونات + receivers) ----------
-          manifest = 'android/app/src/main/AndroidManifest.xml'
-          s = open(manifest).read()
-
-          if 'xmlns:tools' not in s:
-              s = s.replace(
-                  '<manifest xmlns:android="http://schemas.android.com/apk/res/android">',
-                  '<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">', 1)
-
-          perms_list = ['BLUETOOTH','BLUETOOTH_ADMIN','BLUETOOTH_SCAN','BLUETOOTH_ADVERTISE',
-                        'BLUETOOTH_CONNECT','ACCESS_WIFI_STATE','CHANGE_WIFI_STATE',
-                        'NEARBY_WIFI_DEVICES','ACCESS_COARSE_LOCATION','ACCESS_FINE_LOCATION',
-                        'POST_NOTIFICATIONS']
-          perms = ''.join(f'    <uses-permission android:name="android.permission.{n}"/>\n' for n in perms_list)
-          if 'BLUETOOTH_SCAN' not in s:
-              s = s.replace('<application', perms + '    <application', 1)
-
-          receivers = '''
-            <receiver android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver"
-                android:exported="false" tools:node="merge">
-                <intent-filter>
-                    <action android:name="android.intent.action.BOOT_COMPLETED"/>
-                    <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
-                </intent-filter>
-            </receiver>
-            <receiver android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver"
-                android:exported="false" tools:node="merge"/>
-            <receiver android:name="com.dexterous.flutterlocalnotifications.ActionBroadcastReceiver"
-                android:exported="false" tools:node="merge"/>
-          '''
-          if 'ScheduledNotificationBootReceiver' not in s:
-              s = s.replace('</application>', receivers + '    </application>', 1)
-
-          open(manifest, 'w').write(s)
-          print('Patched AndroidManifest.xml')
-
-          # ---------- 3) تفعيل desugaring في ملف التطبيق ----------
-          if app_gradle:
-              s = open(app_gradle).read()
-              is_kts = app_gradle.endswith('.kts')
-              if is_kts:
                   if 'isCoreLibraryDesugaringEnabled' not in s:
-                      s = re.sub(r'compileOptions\s*\{',
-                                 'compileOptions {\n        isCoreLibraryDesugaringEnabled = true', s, count=1)
+                      s = re.sub(r'compileOptions\s*\{', 'compileOptions {\n        isCoreLibraryDesugaringEnabled = true', s, count=1)
                   if 'coreLibraryDesugaring' not in s:
                       s += '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'
               else:
+                  s = re.sub(r'compileSdkVersion\s*=?\s*flutter\.compileSdkVersion', 'compileSdkVersion 36', s)
+                  s = re.sub(r'compileSdkVersion\s*=?\s*\d+', 'compileSdkVersion 36', s)
+                  if 'compileSdkVersion' not in s:
+                      s = re.sub(r'android\s*\{', 'android {\n    compileSdkVersion 36', s, count=1)
                   if 'coreLibraryDesugaringEnabled' not in s:
-                      s = re.sub(r'compileOptions\s*\{',
-                                 'compileOptions {\n        coreLibraryDesugaringEnabled true', s, count=1)
+                      s = re.sub(r'compileOptions\s*\{', 'compileOptions {\n        coreLibraryDesugaringEnabled true', s, count=1)
                   if 'coreLibraryDesugaring' not in s:
                       s += '\ndependencies {\n    coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.4"\n}\n'
               open(app_gradle, 'w').write(s)
-              print(f'Patched desugaring in {app_gradle}')
+              print('Patched app gradle:', app_gradle)
 
-          # ---------- 4) فرض compileSdk 36 على جميع الوحدات الفرعية ----------
-          root_kts = 'android/build.gradle.kts'
-          root_groovy = 'android/build.gradle'
+          # 2) Patch AndroidManifest.xml
+          manifest = 'android/app/src/main/AndroidManifest.xml'
+          s = open(manifest).read()
+          if 'xmlns:tools' not in s:
+              s = s.replace(
+                  '<manifest xmlns:android="http://schemas.android.com/apk/res/android">',
+                  '<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">',
+                  1
+              )
+          perms_list = ['BLUETOOTH','BLUETOOTH_ADMIN','BLUETOOTH_SCAN','BLUETOOTH_ADVERTISE','BLUETOOTH_CONNECT','ACCESS_WIFI_STATE','CHANGE_WIFI_STATE','NEARBY_WIFI_DEVICES','ACCESS_COARSE_LOCATION','ACCESS_FINE_LOCATION','POST_NOTIFICATIONS']
+          perms = ''.join('    <uses-permission android:name="android.permission.' + n + '"/>\n' for n in perms_list)
+          if 'BLUETOOTH_SCAN' not in s:
+              s = s.replace('<application', perms + '    <application', 1)
+          receivers = (
+              '    <receiver android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver" '
+              'android:exported="false" tools:node="merge">\n'
+              '        <intent-filter>\n'
+              '            <action android:name="android.intent.action.BOOT_COMPLETED"/>\n'
+              '            <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>\n'
+              '        </intent-filter>\n'
+              '    </receiver>\n'
+              '    <receiver android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver" '
+              'android:exported="false" tools:node="merge"/>\n'
+              '    <receiver android:name="com.dexterous.flutterlocalnotifications.ActionBroadcastReceiver" '
+              'android:exported="false" tools:node="merge"/>\n'
+          )
+          if 'ScheduledNotificationBootReceiver' not in s:
+              s = s.replace('</application>', receivers + '</application>', 1)
+          open(manifest, 'w').write(s)
+          print('Patched AndroidManifest.xml')
 
-          if os.path.exists(root_kts):
-              rg = open(root_kts).read()
-              if 'compileSdk' not in rg:
-                  rg += '''
-subprojects {
-    afterEvaluate {
-        if (project.hasProperty("android")) {
-            android {
-                compileSdk = 36
-            }
-        }
-    }
-}
-'''
-                  open(root_kts, 'w').write(rg)
-                  print('Added subprojects compileSdk=36 to android/build.gradle.kts')
-          elif os.path.exists(root_groovy):
-              rg = open(root_groovy).read()
-              if 'compileSdkVersion' not in rg:
-                  rg += '''
-subprojects {
-    afterEvaluate {
-        if (project.hasProperty("android")) {
-            android {
-                compileSdkVersion 36
-            }
-        }
-    }
-}
-'''
-                  open(root_groovy, 'w').write(rg)
-                  print('Added subprojects compileSdkVersion 36 to android/build.gradle')
+          # 3) Patch all pub-cache plugins (file_picker, nearby_connections, etc.)
+          pub_cache = os.environ.get('PUB_CACHE', os.path.expanduser('~/.pub-cache'))
+          for gfile in glob.glob(os.path.join(pub_cache, 'hosted', 'pub.dev', '*', 'android', 'build.gradle*')):
+              try:
+                  txt = open(gfile).read()
+                  is_kts = gfile.endswith('.kts')
+                  orig = txt
+                  if is_kts:
+                      txt = re.sub(r'compileSdk\s*=\s*flutter\.compileSdkVersion', 'compileSdk = 36', txt)
+                      txt = re.sub(r'compileSdkVersion\s*=?\s*flutter\.compileSdkVersion', 'compileSdk = 36', txt)
+                      txt = re.sub(r'compileSdkVersion\s*=?\s*\d+', 'compileSdk = 36', txt)
+                      txt = re.sub(r'compileSdk\s*=\s*\d+', 'compileSdk = 36', txt)
+                  else:
+                      txt = re.sub(r'compileSdkVersion\s*=?\s*flutter\.compileSdkVersion', 'compileSdkVersion 36', txt)
+                      txt = re.sub(r'compileSdkVersion\s*=?\s*project\.android\.compileSdkVersion', 'compileSdkVersion 36', txt)
+                      txt = re.sub(r'compileSdkVersion\s*=?\s*\d+', 'compileSdkVersion 36', txt)
+                      txt = re.sub(r'compileSdk\s*=?\s*flutter\.compileSdkVersion', 'compileSdk 36', txt)
+                      txt = re.sub(r'compileSdk\s*=?\s*\d+', 'compileSdk 36', txt)
+                  if 'namespace' not in txt and not is_kts:
+                      manifest_p = os.path.join(os.path.dirname(gfile), 'src', 'main', 'AndroidManifest.xml')
+                      pkg = 'com.example.plugin'
+                      if os.path.exists(manifest_p):
+                          m = re.search(r'package="([^"]+)"', open(manifest_p).read())
+                          if m:
+                              pkg = m.group(1)
+                      txt = re.sub(r'android\s*\{', 'android {\n    namespace "' + pkg + '"', txt, count=1)
+                  if txt != orig:
+                      open(gfile, 'w').write(txt)
+                      print('Patched plugin:', gfile)
+              except Exception as e:
+                  print('Skip', gfile, e)
           PY
       - run: flutter build apk --release
         working-directory: app
